@@ -10,6 +10,7 @@ import torch
 
 from matanyone_e_trt import ops
 from matanyone_e_trt.geometry import Geometry
+from matanyone_e_trt.memory_bank_copy import load_fused_copy
 from matanyone_e_trt.modules import build_modules
 from matanyone_e_trt.specs import DECODER_FEATURES, NETWORKS, STILL_NETWORKS, split_blocks, tensor_specs
 
@@ -80,6 +81,7 @@ class MemoryBank:
         self._major = {name: geo.channel_major(int(name.rsplit("_lv", 1)[1])) for name in self.tables}
         self._rows = {name: table.t() if self._major[name] else table for name, table in self.tables.items()}
         self.mem_keep = backend.zeros("mem_keep")
+        self._fused_copy = load_fused_copy()
         self.clear()
 
     def clear(self) -> None:
@@ -102,10 +104,16 @@ class MemoryBank:
             slot = self._fifo.pop(0)
             self._fifo.append(slot)
         self.num_frames = min(self.num_frames + 1, T)
+        pairs = [] if self._fused_copy else None
         for name, table in self._rows.items():
             rows = entry[name].t() if self._major[name] else entry[name]
             n = rows.shape[0]
-            table[slot * n:(slot + 1) * n] = rows
+            if pairs is None:
+                table[slot * n:(slot + 1) * n] = rows
+            else:
+                pairs.append((table[slot * n:(slot + 1) * n], rows))
+        if pairs is not None:
+            self._fused_copy(pairs)
         self.mem_keep.fill_(self.geo.mem_keep(self.num_frames))
 
     def inputs(self) -> Dict[str, torch.Tensor]:
