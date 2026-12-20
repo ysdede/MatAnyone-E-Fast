@@ -1,6 +1,7 @@
 #include "memory_rows_kernels.h"
 
 #include "kernel_common.h"
+#include "compose.h"
 
 namespace mae
 {
@@ -134,3 +135,60 @@ int memoryRowsEnqueue(MemoryRowsParams const& p, MemoryRowsTensors const& t, cud
     return static_cast<int>(cudaGetLastError());
 }
 } // namespace mae
+
+namespace
+{
+// Match matanyone_e_trt.memory_bank_copy._Plane. Pitches count 16-bit elements.
+struct BankCopyPlane
+{
+    uint16_t const* src;
+    uint16_t* dst;
+    uint32_t width, height, srcPitch, dstPitch;
+};
+
+constexpr unsigned kBankBatchPlanes = 8;
+constexpr unsigned kBankThreads = 256;
+struct BankCopyBatch
+{
+    BankCopyPlane planes[kBankBatchPlanes];
+    uint32_t blockEnd[kBankBatchPlanes];
+};
+
+__global__ void kBankCopyFp16(const __grid_constant__ BankCopyBatch batch)
+{
+    uint32_t i = 0;
+    while (blockIdx.x >= batch.blockEnd[i]) ++i;
+    BankCopyPlane const& plane = batch.planes[i];
+    uint32_t first = i ? batch.blockEnd[i - 1] : 0;
+    uint32_t index = (blockIdx.x - first) * kBankThreads + threadIdx.x;
+    if (index >= plane.width * plane.height) return;
+    if (plane.width == plane.srcPitch && plane.width == plane.dstPitch)
+    {
+        plane.dst[index] = plane.src[index];
+        return;
+    }
+    uint32_t y = index / plane.width, x = index - y * plane.width;
+    plane.dst[static_cast<size_t>(y) * plane.dstPitch + x] =
+        plane.src[static_cast<size_t>(y) * plane.srcPitch + x];
+}
+} // namespace
+
+extern "C" MAE_EXPORT int maeBankCopyFp16V1(BankCopyPlane const* planes, uint32_t count, void* stream)
+{
+    if (!planes || !count || count > kBankBatchPlanes) return static_cast<int>(cudaErrorInvalidValue);
+    BankCopyBatch batch{};
+    uint32_t blocks = 0;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        BankCopyPlane const& p = planes[i];
+        uint64_t const elements = static_cast<uint64_t>(p.width) * p.height;
+        if (!p.src || !p.dst || !elements || elements > 0xffffffffu
+            || p.srcPitch < p.width || p.dstPitch < p.width)
+            return static_cast<int>(cudaErrorInvalidValue);
+        batch.planes[i] = p;
+        blocks += static_cast<uint32_t>((elements + kBankThreads - 1) / kBankThreads);
+        batch.blockEnd[i] = blocks;
+    }
+    kBankCopyFp16<<<blocks, kBankThreads, 0, static_cast<cudaStream_t>(stream)>>>(batch);
+    return static_cast<int>(cudaGetLastError());
+}
