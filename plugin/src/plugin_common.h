@@ -79,15 +79,20 @@ inline int64_t volume(nvinfer1::PluginTensorDesc const& d)
     return v;
 }
 
-//! Whether a tensor is the frame's image as the graphs declare it: the int32 words its bytes
-//! form (see `FrameBytes`).
+//! Whether a tensor is the frame's image as the graphs declare it: 16-bit half words carrying
+//! raw uint8 bytes (see `FrameBytes` and `plugin.as_words`). Using kHALF instead of kINT32 avoids
+//! TensorRT 10.16 Blackwell Myelin treating a 1D integer graph input as a shape tensor, and avoids
+//! FP16 builder passes inserting Float<->Half casts over raw byte data.
 inline bool bytesFormat(nvinfer1::PluginTensorDesc const& d)
 {
-    return d.type == nvinfer1::DataType::kINT32 && d.format == nvinfer1::TensorFormat::kLINEAR;
+    return d.type == nvinfer1::DataType::kHALF && d.format == nvinfer1::TensorFormat::kLINEAR;
 }
 
-//! Number of words that hold the image's bytes.
-inline int64_t frameWords(FrameBytes const& f) { return (3LL * f.imageH * f.imageW + 3) / 4; }
+//! Number of 16-bit words that hold the image's bytes.
+inline int64_t frameWords(FrameBytes const& f)
+{
+    return (3LL * f.imageH * f.imageW + 1) / 2;
+}
 
 //! The node attributes that place the image in the frame, which are also serialized fields.
 struct FrameField

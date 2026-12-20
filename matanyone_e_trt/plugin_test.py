@@ -177,7 +177,7 @@ def _test_image(place: Placement, seed: int = 2) -> torch.Tensor:
 
 def _example(inputs: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
     """Inputs for tracing: FP32 feature maps (the engine's types are set afterwards), the image's words as they are."""
-    return {k: v if v.dtype == torch.int32 else v.float() for k, v in inputs.items()}
+    return {k: v if (k == "image" or v.dtype == torch.int32) else v.float() for k, v in inputs.items()}
 
 
 def _time_engine(engine, stream, inputs, iters: int) -> float:
@@ -518,7 +518,7 @@ class FrameEntryNet(nn.Module):
 
 def _frame_entry_engine(trt, runtime, net: FrameEntryNet, half: bool, path: Path, device):
     inputs = {"image": _test_image(net.place)}
-    build_network(net, inputs, {"blocks": torch.float16 if half else torch.float32}, {"image": torch.int32}, path)
+    build_network(net, inputs, {"blocks": torch.float16 if half else torch.float32}, {"image": plugin.WORD_DTYPE}, path)
     return Engine(trt, runtime, path, torch.device(device)), {k: v.to(device) for k, v in inputs.items()}
 
 
