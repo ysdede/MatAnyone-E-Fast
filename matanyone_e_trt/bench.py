@@ -96,30 +96,60 @@ def profile_engines(backend: TrtBackend, sample_dir: Path, top: int = 12, iters:
     return results
 
 
+def _timing_summary(values):
+    if not len(values):
+        return None
+    return {"samples": len(values), "median": float(np.median(values)),
+            "p95": float(np.percentile(values, 95)), "p99": float(np.percentile(values, 99))}
+
+
 def time_pipeline(backend: TrtBackend, geo: Geometry, video: str, mask: str, max_frames: int = None,
-                  repeats: int = 3) -> dict:
-    """Steady-state time per frame of the whole loop with frames already on the GPU (model time
-    only), and how long after a frame arrives its matte is ready (`matte_ms_*`): the rest of the
-    frame's time only prepares the next frame. The mean is what the frame rate follows from:
-    every fifth frame also enters the memory bank, which the median leaves out."""
+                  repeats: int = 3, gpu_timing: bool = False) -> dict:
+    """Sequential inference with inputs preloaded on the GPU.
+
+    Optional CUDA events split the path at alpha-ready and at completion of the recurrent state
+    update. They include the D2D copy into the pipeline's input and may include GPU idle time
+    between host launches. File I/O, uploads, external texture fences and display are not timed.
+    The original wall metrics still describe the fastest run; detailed GPU metrics report every run.
+    """
     frames = [torch.from_numpy(f).to(backend.device).permute(2, 0, 1).unsqueeze(0).contiguous()
               for f in iter_frames(video, max_frames)]
+    if len(frames) < 2:
+        raise ValueError("pipeline timing needs at least two frames")
     mask_t = torch.from_numpy(load_mask(mask) / 255.0)
-    best = None
+    best, gpu_runs = None, []
+    stream = backend.stream
     for _ in range(repeats):
         pipeline = MattingPipeline(backend, geo)
         pipeline.start(frames[0], mask_t)
-        times, matte, ready = [], [], torch.cuda.Event()
+        times, matte = [], []
+        ready = torch.cuda.Event(enable_timing=gpu_timing)
+        if gpu_timing:
+            begin = torch.cuda.Event(enable_timing=True)
+            done = torch.cuda.Event(enable_timing=True)
+            gpu_matte, gpu_state, gpu_total, memory_frames = [], [], [], []
+        def alpha_ready(_alpha):
+            ready.record(stream)
         for frame in frames[1:]:
             pipeline.sync()
             t0 = time.perf_counter()
-            pipeline.step(frame, on_matte=lambda alpha: ready.record())
+            if gpu_timing:
+                last_mem = pipeline.last_mem_ti
+                begin.record(stream)
+            pipeline.step(frame, on_matte=alpha_ready)
+            if gpu_timing:
+                done.record(stream)
             ready.synchronize()
             t1 = time.perf_counter()
             pipeline.sync()
             times.append((time.perf_counter() - t0) * 1e3)
             matte.append((t1 - t0) * 1e3)
-        first = min(21, len(times) // 2)  # the memory bank is full from frame 21 on
+            if gpu_timing:
+                gpu_matte.append(begin.elapsed_time(ready))
+                gpu_state.append(ready.elapsed_time(done))
+                gpu_total.append(begin.elapsed_time(done))
+                memory_frames.append(pipeline.last_mem_ti != last_mem)
+        first = min(21, len(times) // 2)
         steady, matte = np.array(times[first:]), np.array(matte[first:])
         result = {"ms_mean": float(steady.mean()), "ms_median": float(np.median(steady)),
                   "ms_p10": float(np.percentile(steady, 10)),
@@ -128,6 +158,28 @@ def time_pipeline(backend: TrtBackend, geo: Geometry, video: str, mask: str, max
                   "frames_timed": int(len(steady))}
         if best is None or result["ms_mean"] < best["ms_mean"]:
             best = result
+        if gpu_timing:
+            written = np.asarray(memory_frames[first:], dtype=bool)
+            alpha = np.asarray(gpu_matte[first:])
+            state = np.asarray(gpu_state[first:])
+            total = np.asarray(gpu_total[first:])
+            gpu_runs.append({
+                "alpha_ready_ms": _timing_summary(alpha),
+                "post_matte_ms": _timing_summary(state),
+                "full_frame_ms": _timing_summary(total),
+                "memory_frame_ms": _timing_summary(total[written]),
+                "non_memory_frame_ms": _timing_summary(total[~written]),
+                "memory_frame_post_matte_ms": _timing_summary(state[written]),
+                "non_memory_frame_post_matte_ms": _timing_summary(state[~written]),
+            })
+    if gpu_timing:
+        best["gpu_timing_runs"] = gpu_runs
+        for i, run in enumerate(gpu_runs, 1):
+            print(f"  VRAM run {i}, CUDA event spans (ms):")
+            for name, s in run.items():
+                if s is not None:
+                    print(f"    {name:31s} p50 {s['median']:7.2f}  p95 {s['p95']:7.2f}  "
+                          f"p99 {s['p99']:7.2f}  n={s['samples']}")
     return best
 
 
@@ -138,11 +190,15 @@ def main() -> None:
     parser.add_argument("-i", "--input", default=None, help="clip for the whole-loop timing")
     parser.add_argument("-m", "--mask", default=None)
     parser.add_argument("--iters", type=int, default=100)
+    parser.add_argument("--gpu-timing", action="store_true",
+                        help="with -i/-m: split preloaded VRAM frame timing using CUDA events")
     parser.add_argument("--profile", action="store_true", help="print the slowest layers of every engine")
     parser.add_argument("--no-cuda-graph", action="store_true", help="launch layer by layer instead of as CUDA graphs")
     parser.add_argument("--top", type=int, default=12, help="layers listed per engine with --profile")
     parser.add_argument("--json", default=None, help="also write the timings to this file")
     args = parser.parse_args()
+    if args.gpu_timing and (not args.input or not args.mask):
+        parser.error("--gpu-timing requires -i and -m")
     base = Path(args.model)
     backend = TrtBackend(base, args.engines, cuda_graph=not args.no_cuda_graph, int8=False)  # INT8 engines: further down
     geo = backend.geo
@@ -169,7 +225,7 @@ def main() -> None:
         print(f"  sum               {total_ms:7.2f} ms per frame -> {1000 / total_ms:.1f} FPS if engines were the only cost")
     result = {"engines": per_engine}
     if args.input:
-        result["pipeline"] = time_pipeline(backend, geo, args.input, args.mask)
+        result["pipeline"] = time_pipeline(backend, geo, args.input, args.mask, gpu_timing=args.gpu_timing)
         p = result["pipeline"]
         print(f"  whole loop        {p['ms_mean']:7.2f} ms per frame [median {p['ms_median']:.2f}, p90 {p['ms_p90']:.2f}] "
               f"-> {p['fps']:.1f} FPS; a frame's matte is ready after {p['matte_ms_median']:.2f} ms "
@@ -193,7 +249,7 @@ def main() -> None:
             print(f"  {name:17s} {r['ms_median']:7.2f} ms  [p10 {r['ms_p10']:.2f}, p90 {r['ms_p90']:.2f}] (INT8)   "
                   f"mean error vs FP32: {worst[1]:.1e} of range ({worst[0]})")
         if args.input:
-            p = entry["pipeline"] = time_pipeline(quantized, geo, args.input, args.mask)
+            p = entry["pipeline"] = time_pipeline(quantized, geo, args.input, args.mask, gpu_timing=args.gpu_timing)
             print(f"  whole loop, INT8 ({', '.join(quantized.int8)})\n"
                   f"                    {p['ms_mean']:7.2f} ms per frame [median {p['ms_median']:.2f}, p90 {p['ms_p90']:.2f}] "
                   f"-> {p['fps']:.1f} FPS; a frame's matte is ready after {p['matte_ms_median']:.2f} ms "
