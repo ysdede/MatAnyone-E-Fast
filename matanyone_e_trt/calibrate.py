@@ -216,6 +216,10 @@ def fp32_copy(graph: Path, copy: Path) -> int:
             if name in produced and name not in {output.name for output in model.graph.output}:
                 model.graph.output.append(onnx.helper.make_tensor_value_info(name, onnx.TensorProto.FLOAT, None))
         changed += 1
+    for inp in model.graph.input:
+        if inp.type.tensor_type.elem_type == onnx.TensorProto.FLOAT16:
+            inp.type.tensor_type.elem_type = onnx.TensorProto.FLOAT
+            changed += 1
     onnx.save(model, str(copy))
     return changed
 
@@ -308,7 +312,7 @@ class _AsRead:
         batch = {}
         for name, kind, count in self.inputs:
             array = self.calls[index][name]
-            if kind == ONNX_FLOAT:
+            if kind == ONNX_FLOAT and name != "image":
                 array = np.ascontiguousarray(array, dtype=np.float32).reshape(-1)
                 if array.size != count:
                     raise ValueError(f"input '{name}' was recorded with {array.size} values; the graph takes {count}")

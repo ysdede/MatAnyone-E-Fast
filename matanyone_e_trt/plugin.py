@@ -1277,32 +1277,34 @@ class Placement:
         return dict(image_h_i=self.image_h, image_w_i=self.image_w, top_i=self.top, left_i=self.left)
 
 
+WORD_DTYPE = torch.float16
+WORD_BYTES = 2
+
+
 def frame_words(image_h: int, image_w: int) -> int:
-    """Number of 32-bit words that hold the bytes of a uint8 [3, image_h, image_w] image."""
-    return (3 * image_h * image_w + 3) // 4
+    """Number of 16-bit words that hold the bytes of a uint8 [3, image_h, image_w] image."""
+    return (3 * image_h * image_w + WORD_BYTES - 1) // WORD_BYTES
 
 
 def as_words(image: torch.Tensor) -> torch.Tensor:
-    """A uint8 image as the int32 tensor the graphs declare it as: its bytes, four to a word.
+    """A uint8 image as the 16-bit word tensor the graphs declare it as: its bytes, two to a word.
 
-    TensorRT has no uint8 tensors inside a network. A uint8 input has to go through a cast first,
-    a layer that writes the whole frame out as floating point, and a plugin layer cannot be given
-    one at all. The layers here want the bytes themselves, so the networks take the frame as
-    int32 words over the same memory and the kernels read bytes from it. Nothing is converted or
-    copied: the runtime binds the uint8 buffer as it is (`trt_runtime.Engine`), and this function
-    only exists for tracing and tests. The last word may reach up to three bytes past the image;
-    no kernel reads them.
+    TensorRT has no uint8 tensors inside a plugin graph, int32 inputs trigger a Blackwell Myelin
+    shape-tensor check in TensorRT 10.16, and float32 inputs can be cast through FP16 by the
+    builder. Declaring the raw byte buffer as float16 avoids both: nothing is converted or copied,
+    the runtime binds the uint8 buffer directly (`trt_runtime.Engine`), and the CUDA kernels read
+    it as raw bytes. This function only exists for ONNX tracing and tests.
     """
     flat = image.contiguous().view(-1)
-    if flat.numel() % 4:
-        flat = F.pad(flat, (0, 4 - flat.numel() % 4))
-    return flat.view(torch.int32)
+    if flat.numel() % WORD_BYTES:
+        flat = F.pad(flat, (0, WORD_BYTES - flat.numel() % WORD_BYTES))
+    return flat.view(WORD_DTYPE)
 
 
 def padded_frame(image: torch.Tensor, place: Placement) -> torch.Tensor:
     """The frame [1, 3, h, w] in FP32 (values 0..255) from the image, given as uint8
     [1, 3, image_h, image_w] or as its words (`as_words`)."""
-    if image.dtype == torch.int32:
+    if image.ndim == 1 and image.dtype == WORD_DTYPE:
         # Through NumPy: reinterpreting a tensor's bytes is an operation the ONNX tracer, which
         # follows this code when a graph is exported, cannot record.
         data = image.contiguous().cpu().numpy().view(np.uint8)[:3 * place.image_h * place.image_w]

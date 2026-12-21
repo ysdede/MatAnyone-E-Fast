@@ -148,7 +148,7 @@ class Engine:
                 if geo is not None and read_as_bytes(name, geo):
                     words = (shape, dtype)
                     shape, dtype = tensor_specs(geo)[name]
-                    if words != ((plugin.frame_words(*shape[-2:]),), torch.int32):
+                    if words != ((plugin.frame_words(*shape[-2:]),), plugin.WORD_DTYPE):
                         raise RuntimeError(f"{path}: input '{name}' is not the bytes of a {shape[-1]}x{shape[-2]} "
                                            "frame; the engine was built for another size or by another version")
                 self.inputs[name] = (shape, dtype)
