@@ -1,8 +1,8 @@
-"""Portable Real-Time Nodos/Vulkan & Blackwell (RTX 5060 Ti / RTX 5090) Benchmark & Verification Harness.
+"""Portable Real-Time Zero-Copy & Blackwell (RTX 5060 Ti / RTX 5090) Benchmark & Verification Harness.
 
 Run from the repository root:
-    python -m tools.bench_nodos_matrix --resolutions 1080p,1440p,4k --soak-frames 1500
-    python -m tools.bench_nodos_matrix --resolutions 1080p --soak-frames 300 --skip-nvdec   # quick smoke test
+    python -m tools.bench_realtime_matrix --resolutions 1080p,1440p,4k --soak-frames 1500
+    python -m tools.bench_realtime_matrix --resolutions 1080p --soak-frames 300 --skip-nvdec   # quick smoke test
 
 What this harness tests and records (JSON + Markdown report under work/):
   1. Environment & idle GPU check (nvidia-smi, CUDA, PyTorch, TensorRT, plugin DLL symbols).
@@ -15,7 +15,7 @@ What this harness tests and records (JSON + Markdown report under work/):
   5. Real-Time 4K Hybrid `GuidedRGB` (`1080p -> 4K` and `1440p -> 4K` if 1440p built):
        - Standalone `maeGuidedUpsample4K` latency (`p50/p95`)
        - End-to-end 4K `queued / synced FPS`, `4K alpha_ready p50/p95/p99`, peak VRAM
-  6. Long-Running Nodos 3-Slot Ring-Buffer Soak Test (`--soak-frames`, default 1500 frames):
+  6. Long-Running 3-Slot GPU Ring-Buffer Soak Test (`--soak-frames`, default 1500 frames):
        - Per-window FPS, `alpha_ready p50/p95/p99/max`, `memorize` jitter
        - VRAM leak check, `obj_mem` plateau (`obj_mem_window=200`, 0 NaNs), GPU temp/clock/power
   7. End-to-End GPU Video (`--video-io gpu`: NVDEC + TensorRT + NVENC H.264) on 1080p.
@@ -510,7 +510,7 @@ def write_markdown_report(report: Dict, md_path: Path):
         sk = report["soak_1080p"]
         lines += [
             "",
-            f"## 3. Nodos 3-Slot Ring-Buffer Soak Test (`1080p`, `{sk['total_frames']}` frames)",
+            f"## 3. 3-Slot GPU Ring-Buffer Soak Test (`1080p`, `{sk['total_frames']}` frames)",
             "",
             f"- **Avg FPS:** `{sk['avg_fps']} FPS` (`{sk['wall_seconds']} s`)",
             f"- **Alpha Ready (`p50 / p95 / p99 / max`):** `{sk['alpha_p50_ms']} / {sk['alpha_p95_ms']} / {sk['alpha_p99_ms']} / {sk['alpha_max_ms']} ms`",
@@ -534,7 +534,7 @@ def main():
     p.add_argument("--workspace-gb", type=float, default=4.0, help="Use 3.0 on 8 GB GPUs, 8.0+ on RTX 5090")
     p.add_argument("--clear-timing-cache", action="store_true", help="Delete work/timing-*.cache before building")
     p.add_argument("--rebuild", action="store_true", help="Force rebuild engines for requested resolutions")
-    p.add_argument("--soak-frames", type=int, default=1500, help="Frames for 1080p Nodos 3-slot ring-buffer soak (0 to skip)")
+    p.add_argument("--soak-frames", type=int, default=1500, help="Frames for 1080p 3-slot GPU ring-buffer soak (0 to skip)")
     p.add_argument("--skip-nvdec", action="store_true", help="Skip NVDEC+NVENC video I/O test")
     args = p.parse_args()
 
@@ -624,7 +624,7 @@ def main():
         torch.cuda.empty_cache()
 
     if args.soak_frames > 0 and "1080p" in built_dirs:
-        print(f"\n=== STEP 4: NODOS 3-SLOT RING-BUFFER SOAK TEST ({args.soak_frames} FRAMES, 1080p) ===")
+        print(f"\n=== STEP 4: 3-SLOT GPU RING-BUFFER SOAK TEST ({args.soak_frames} FRAMES, 1080p) ===")
         sk = run_soak_1080p(built_dirs["1080p"], args.soak_frames)
         report["soak_1080p"] = sk
         print(f"  [Soak {args.soak_frames}f] avg={sk['avg_fps']} FPS | alpha p50/p99/max={sk['alpha_p50_ms']}/{sk['alpha_p99_ms']}/{sk['alpha_max_ms']} ms | "

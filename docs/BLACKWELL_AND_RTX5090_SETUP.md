@@ -43,13 +43,13 @@ python -m tools.check_live_perf
 
 ---
 
-## 2. Single-Command Reproducible Benchmark Matrix (RTX 5090 / Nodos)
+## 2. Single-Command Reproducible Benchmark Matrix (RTX 5090 / Real-Time)
 
 Make sure **no other GPU workload is running** (`nvidia-smi` utilization `< 5%`) before building engines — otherwise TensorRT's `work/timing-*.cache` will record contended layer timings!
 
 ```bash
-# Full RTX 5090 matrix (1080p, 1440p, native 4K + 4K Hybrid GuidedRGB + 1500f Nodos Soak + NVDEC/NVENC)
-python -m tools.bench_nodos_matrix \
+# Full RTX 5090 matrix (1080p, 1440p, native 4K + 4K Hybrid GuidedRGB + 1500f Ring-Buffer Soak + NVDEC/NVENC)
+python -m tools.bench_realtime_matrix \
   --resolutions 1080p,1440p,4k \
   --workspace-gb 8 \
   --clear-timing-cache \
@@ -100,6 +100,6 @@ Outputs generated automatically:
 
 > Clone `https://github.com/ysdede/MatAnyone-E-Fast` (`main` branch), follow `docs/BLACKWELL_AND_RTX5090_SETUP.md`, build the native CUDA plugin (`python -m matanyone_e_trt.plugin --clean`), ensure the GPU is idle (`nvidia-smi`), and run:
 > ```bash
-> python -m tools.bench_nodos_matrix --resolutions 1080p,1440p,4k --workspace-gb 8 --clear-timing-cache --soak-frames 1500
+> python -m tools.bench_realtime_matrix --resolutions 1080p,1440p,4k --workspace-gb 8 --clear-timing-cache --soak-frames 1500
 > ```
 > Report the generated `work/BENCH_REPORT_*.md` table and compare every resolution against the RTX 5090 targets (`1080p@120 = 8.33 ms`, `1440p@90 = 11.11 ms`, `4K@60 = 16.67 ms`).
