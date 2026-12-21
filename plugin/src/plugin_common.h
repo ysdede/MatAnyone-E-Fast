@@ -22,7 +22,6 @@ namespace mae
 nvinfer1::IPluginCreatorInterface* sparseRefineCreator();
 nvinfer1::IPluginCreatorInterface* alphaHeadCreator();
 nvinfer1::IPluginCreatorInterface* skipUpCreator();
-nvinfer1::IPluginCreatorInterface* sparseUp21Creator();
 nvinfer1::IPluginCreatorInterface* blendCreator();
 nvinfer1::IPluginCreatorInterface* frameEntryCreator();
 nvinfer1::IPluginCreatorInterface* gatesCreator();

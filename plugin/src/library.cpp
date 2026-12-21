@@ -31,7 +31,7 @@ extern "C" MAE_EXPORT void setLoggerFinder(nvinfer1::ILoggerFinder* finder) { gL
 extern "C" MAE_EXPORT nvinfer1::IPluginCreatorInterface* const* getCreators(int32_t& nbCreators)
 {
     static nvinfer1::IPluginCreatorInterface* const creators[] = {mae::sparseRefineCreator(), mae::alphaHeadCreator(),
-        mae::skipUpCreator(), mae::sparseUp21Creator(), mae::blendCreator(), mae::frameEntryCreator(), mae::gatesCreator(),
+        mae::skipUpCreator(), mae::blendCreator(), mae::frameEntryCreator(), mae::gatesCreator(),
         mae::channelGateCreator(), mae::tokenMapCreator(), mae::coarseAffinityCreator(), mae::uncertaintyCreator(),
         mae::tokenLogitsCreator(), mae::memoryRowsCreator(),
         mae::summaryPoolCreator()};
