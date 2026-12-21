@@ -395,6 +395,7 @@ def build_all(model: Path, engine_dir: Path = None, only: Iterable[str] = None, 
     geo = load_geometry(model)
     engine_dir = Path(engine_dir) if engine_dir else model / "engines"
     cache = options.pop("timing_cache", timing_cache_path())
+    default_tiling = options.pop("tiling", None)
     rounds = max(int(rounds), 1)
     if fresh_timings:
         for round_number in range(1, rounds + 1):
@@ -423,7 +424,12 @@ def build_all(model: Path, engine_dir: Path = None, only: Iterable[str] = None, 
     for name, quantized in jobs:
         precision = network_precision(name, geo, int8=quantized)
         how = "FP32" if not precision.fp16 else "FP32 with FP16 parts" if "" in precision.fp32 else "mixed FP16/FP32"
-        print(f"Building {name} ({'INT8 where that is faster, the rest ' if quantized else ''}{how}) ...", flush=True)
+        # TensorRT 10.16 full spatial tiling on high-resolution (>1080p) plugin decoders can
+        # collapse features between g16 and g8 to empty alpha on Blackwell (sm_120).
+        net_tiling = (0 if (geo.plugin and name in ("decode", "decode_still") and geo.H * geo.W > 1920 * 1088) else 3) \
+            if default_tiling is None else default_tiling
+        tiling_note = " [tiling=0]" if default_tiling is None and net_tiling == 0 else ""
+        print(f"Building {name} ({'INT8 where that is faster, the rest ' if quantized else ''}{how}{tiling_note}) ...", flush=True)
         section = "int8" if quantized else "engines"
         final = engine_dir / engine_file(name, quantized)
         for left in engine_dir.glob(f"{final.stem}.candidate*.engine"):  # of a build that did not finish
@@ -457,7 +463,8 @@ def build_all(model: Path, engine_dir: Path = None, only: Iterable[str] = None, 
                     try:
                         result = build_engine(model / "onnx" / f"{name}.onnx", path, geo, precision=precision,
                                               timing_cache=_round_cache(cache, round_number), strategy=target,
-                                              calibration=cache_path(model, name) if quantized else None, **options)
+                                              calibration=cache_path(model, name) if quantized else None,
+                                              tiling=net_tiling, **options)
                     except StateInHalf as error:
                         get_logger().summary()
                         level_ways = STRATEGIES.get(options.get("opt_level", 5), ())
@@ -550,7 +557,8 @@ def add_build_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--opt-level", type=int, default=5, help="builder optimisation level 0-5 (default 5)")
     parser.add_argument("--workspace-gb", type=float, default=8.0, help="builder workspace limit (default 8)")
     parser.add_argument("--avg-timing", type=int, default=16, help="timing iterations averaged per tactic")
-    parser.add_argument("--tiling", type=int, default=3, choices=[0, 1, 2, 3], help="tiling optimisation level")
+    parser.add_argument("--tiling", type=int, default=None, choices=[0, 1, 2, 3],
+                        help="tiling optimisation level (default: auto = 0 for >1080p plugin decoders, 3 otherwise)")
     parser.add_argument("--tf32", action="store_true", help="allow TF32 in FP32 layers (off by default)")
     parser.add_argument("--strategies", default="all", choices=("all", "auto"),
                         help="all (default): build every engine with each of TensorRT's ways of compiling a network "
