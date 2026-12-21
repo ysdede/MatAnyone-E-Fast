@@ -22,6 +22,9 @@ namespace mae
 nvinfer1::IPluginCreatorInterface* sparseRefineCreator();
 nvinfer1::IPluginCreatorInterface* alphaHeadCreator();
 nvinfer1::IPluginCreatorInterface* skipUpCreator();
+nvinfer1::IPluginCreatorInterface* stemUpCreator();
+nvinfer1::IPluginCreatorInterface* skipUpConv1Creator();
+nvinfer1::IPluginCreatorInterface* convAlphaHeadCreator();
 nvinfer1::IPluginCreatorInterface* blendCreator();
 nvinfer1::IPluginCreatorInterface* frameEntryCreator();
 nvinfer1::IPluginCreatorInterface* gatesCreator();
@@ -83,7 +86,7 @@ inline int64_t volume(nvinfer1::PluginTensorDesc const& d)
 //! raw uint8 bytes (see `FrameBytes` and `plugin.as_words`). Using kHALF instead of kINT32 avoids
 //! TensorRT 10.16 Blackwell Myelin treating a 1D integer graph input as a shape tensor, and avoids
 //! FP16 builder passes inserting Float<->Half casts over raw byte data.
-inline bool bytesFormat(nvinfer1::PluginTensorDesc const& d)
+inline bool bytesFormat(nvinfer1::PluginTensorDesc const& d, int /*half*/ = 1)
 {
     return (d.type == nvinfer1::DataType::kHALF || d.type == nvinfer1::DataType::kFLOAT)
         && d.format == nvinfer1::TensorFormat::kLINEAR;
