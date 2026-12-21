@@ -85,9 +85,9 @@ __global__ void kUnpackRgba4(uint4 const* __restrict__ rgba, uint32_t* __restric
     size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (idx >= n4) return;
     uint4 v = rgba[idx];
-    uint32_t c0 = __byte_perm(v.x, v.y, 0x4000) | (__byte_perm(v.z, v.w, 0x4000) << 16);
-    uint32_t c1 = __byte_perm(v.x, v.y, 0x5100) | (__byte_perm(v.z, v.w, 0x5100) << 16);
-    uint32_t c2 = __byte_perm(v.x, v.y, 0x6200) | (__byte_perm(v.z, v.w, 0x6200) << 16);
+    uint32_t c0 = __byte_perm(__byte_perm(v.x, v.y, 0x0040), __byte_perm(v.z, v.w, 0x0040), 0x5410);
+    uint32_t c1 = __byte_perm(__byte_perm(v.x, v.y, 0x0051), __byte_perm(v.z, v.w, 0x0051), 0x5410);
+    uint32_t c2 = __byte_perm(__byte_perm(v.x, v.y, 0x0062), __byte_perm(v.z, v.w, 0x0062), 0x5410);
     rOut[idx] = bgra ? c2 : c0;
     gOut[idx] = c1;
     bOut[idx] = bgra ? c0 : c2;
