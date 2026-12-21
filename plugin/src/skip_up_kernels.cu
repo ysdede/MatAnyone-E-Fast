@@ -28,7 +28,7 @@ constexpr int kPoolMaxGroups = 32;
 
 template <bool CONV, bool POOL>
 __global__ void kSkipUpPacked(__half const* skip, __half const* g, __half* out, __half* pooled, SkipUpParams p,
-    Strides ss, Strides sg, Strides so, Strides sp)
+    Strides ss, Strides sg, Strides so, Strides sp, int fmt)
 {
     __shared__ float sSum[POOL ? 8 * kPoolMaxGroups * 8 : 1]; // [warp of the block][group][channel of the group]
     int groups = (p.c + 7) >> 3;
@@ -58,7 +58,7 @@ __global__ void kSkipUpPacked(__half const* skip, __half const* g, __half* out, 
         if (!CONV)
             rawSkip[q] = ld16(skip + at * ss.pixel + c0);
         else
-            ldFrame(reinterpret_cast<unsigned char const*>(skip), p.frame, 2 * k + (q >> 1), 2 * j + (q & 1), im[q]);
+            ldFrame(reinterpret_cast<unsigned char const*>(skip), p.frame, 2 * k + (q >> 1), 2 * j + (q & 1), im[q], fmt);
     }
 #pragma unroll
     for (int q = 0; q < 4; ++q)
@@ -156,7 +156,7 @@ inline bool poolsInKernel(SkipUpParams const& p)
 
 // Any other layout or type: one thread per pixel of `g`, one value at a time.
 template <typename T, bool CONV>
-__global__ void kSkipUp(T const* skip, T const* g, T* out, SkipUpParams p, Strides ss, Strides sg, Strides so)
+__global__ void kSkipUp(T const* skip, T const* g, T* out, SkipUpParams p, Strides ss, Strides sg, Strides so, int fmt)
 {
     int j = blockIdx.x * blockDim.x + threadIdx.x, k = blockIdx.y * blockDim.y + threadIdx.y;
     int h2 = p.h >> 1, w2 = p.w >> 1;
@@ -172,7 +172,7 @@ __global__ void kSkipUp(T const* skip, T const* g, T* out, SkipUpParams p, Strid
     {
         pixel[q] = static_cast<size_t>(2 * k + (q >> 1)) * p.w + 2 * j + (q & 1);
         if (CONV)
-            ldFrame(reinterpret_cast<unsigned char const*>(skip), p.frame, 2 * k + (q >> 1), 2 * j + (q & 1), im[q]);
+            ldFrame(reinterpret_cast<unsigned char const*>(skip), p.frame, 2 * k + (q >> 1), 2 * j + (q & 1), im[q], fmt);
     }
     for (int c = 0; c < p.c; ++c)
     {
@@ -230,9 +230,9 @@ void skipUpLaunch(SkipUpParams const& p, void const* skip, Strides skipStrides, 
     T const* gt = static_cast<T const*>(g);
     T* o = static_cast<T*>(out);
     if (p.conv)
-        kSkipUp<T, true><<<grid, block, 0, stream>>>(s, gt, o, p, skipStrides, gStrides, outStrides);
+        kSkipUp<T, true><<<grid, block, 0, stream>>>(s, gt, o, p, skipStrides, gStrides, outStrides, imageLayout());
     else
-        kSkipUp<T, false><<<grid, block, 0, stream>>>(s, gt, o, p, skipStrides, gStrides, outStrides);
+        kSkipUp<T, false><<<grid, block, 0, stream>>>(s, gt, o, p, skipStrides, gStrides, outStrides, 0);
 }
 
 int skipUpEnqueue(SkipUpParams const& p, void const* skip, Strides skipStrides, void const* g, Strides gStrides,
@@ -254,10 +254,10 @@ int skipUpEnqueue(SkipUpParams const& p, void const* skip, Strides skipStrides, 
             dim3 grid((w2 * groups + block.x - 1) / block.x, (h2 + block.y - 1) / block.y);
             if (p.conv)
                 kSkipUpPacked<true, true><<<grid, block, 0, stream>>>(s, gh, o, ph, p, skipStrides, gStrides, outStrides,
-                    pooledStrides);
+                    pooledStrides, imageLayout());
             else
                 kSkipUpPacked<false, true><<<grid, block, 0, stream>>>(s, gh, o, ph, p, skipStrides, gStrides, outStrides,
-                    pooledStrides);
+                    pooledStrides, imageLayout());
             pooledHere = true;
         }
         else
@@ -265,10 +265,10 @@ int skipUpEnqueue(SkipUpParams const& p, void const* skip, Strides skipStrides, 
             dim3 block(64, 4), grid((w2 * groups + 63) / 64, (h2 + 3) / 4);
             if (p.conv)
                 kSkipUpPacked<true, false><<<grid, block, 0, stream>>>(s, gh, o, ph, p, skipStrides, gStrides, outStrides,
-                    pooledStrides);
+                    pooledStrides, imageLayout());
             else
                 kSkipUpPacked<false, false><<<grid, block, 0, stream>>>(s, gh, o, ph, p, skipStrides, gStrides, outStrides,
-                    pooledStrides);
+                    pooledStrides, imageLayout());
         }
     }
     else

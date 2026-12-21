@@ -66,7 +66,7 @@ __device__ __forceinline__ void addTaps(AlphaParams const& p, int c, float featu
 // pixel's place in its 2x2 block; or, with `encoderInput` 2, the matte alone.
 template <typename T, bool SHORTCUT, bool ENCODER>
 __global__ void kAlphaHead(T const* x, unsigned char const* image, T const* g, float* alpha, float* pooled,
-    T* encoder, void* pooledMatte, AlphaParams p, Strides sx, Strides sg, Strides se)
+    T* encoder, void* pooledMatte, AlphaParams p, Strides sx, Strides sg, Strides se, int fmt)
 {
     extern __shared__ float sMem[];
     AlphaLayout const l = alphaLayout(p);
@@ -103,7 +103,7 @@ __global__ void kAlphaHead(T const* x, unsigned char const* image, T const* g, f
                 tap[1] = g + (static_cast<size_t>(ky) * w2 + ox) * sg.pixel;
                 tap[2] = g + (static_cast<size_t>(oy) * w2 + kx) * sg.pixel;
                 tap[3] = g + (static_cast<size_t>(oy) * w2 + ox) * sg.pixel;
-                ldFrame(image, p.frame, yy, xx, im);
+                ldFrame(image, p.frame, yy, xx, im, fmt);
             }
             if (packed)
             {
@@ -223,7 +223,7 @@ __global__ void kAlphaHead(T const* x, unsigned char const* image, T const* g, f
                 // The image pixel was read a moment ago, by another thread of this block: it
                 // comes from the cache.
                 float v[4];
-                ldFrame(image, p.frame, yy, xx, v);
+                ldFrame(image, p.frame, yy, xx, v, fmt);
 #pragma unroll
                 for (int ch = 0; ch < 3; ++ch) v[ch] = fmaf(v[ch], p.imageScale[ch], p.imageBias[ch]);
                 v[3] = matte;
@@ -298,13 +298,13 @@ void alphaLaunch(AlphaParams const& p, AlphaTensors const& t, float* alpha, floa
     T* encoder = static_cast<T*>(t.encoderInput);
     if (p.shortcut && p.encoderInput)
         kAlphaHead<T, true, true><<<grid, block, shared, stream>>>(x, image, g, alpha, pooled, encoder, t.pooledMatte, p,
-            t.xStrides, t.gStrides, t.encoderInputStrides);
+            t.xStrides, t.gStrides, t.encoderInputStrides, imageLayout());
     else if (p.shortcut)
         kAlphaHead<T, true, false><<<grid, block, shared, stream>>>(x, image, g, alpha, pooled, encoder, t.pooledMatte, p,
-            t.xStrides, t.gStrides, t.encoderInputStrides);
+            t.xStrides, t.gStrides, t.encoderInputStrides, imageLayout());
     else
         kAlphaHead<T, false, false><<<grid, block, shared, stream>>>(x, image, g, alpha, pooled, encoder, t.pooledMatte, p,
-            t.xStrides, t.gStrides, t.encoderInputStrides);
+            t.xStrides, t.gStrides, t.encoderInputStrides, imageLayout());
 }
 
 int alphaEnqueue(AlphaParams const& p, AlphaTensors const& t, float* alpha, float* pooled, cudaStream_t stream)

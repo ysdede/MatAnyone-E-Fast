@@ -148,15 +148,29 @@ __device__ __forceinline__ void store8(T* map, Strides s, size_t pixel, int firs
 }
 
 // Pixel (y, x) of the frame, 0..255, from the image's bytes (see `FrameBytes`).
-__device__ __forceinline__ void ldFrame(unsigned char const* image, FrameBytes f, int y, int x, float* rgb)
+int imageLayout();
+void setImageLayout(int mode);
+
+__device__ __forceinline__ void ldFrame(unsigned char const* image, FrameBytes f, int y, int x, float* rgb, int fmt = 0)
 {
     int iy = y - f.top, ix = x - f.left;
     if (iy >= 0 && iy < f.imageH && ix >= 0 && ix < f.imageW)
     {
-        size_t plane = static_cast<size_t>(f.imageH) * f.imageW, at = static_cast<size_t>(iy) * f.imageW + ix;
-        rgb[0] = static_cast<float>(image[at]);
-        rgb[1] = static_cast<float>(image[plane + at]);
-        rgb[2] = static_cast<float>(image[2 * plane + at]);
+        size_t at = static_cast<size_t>(iy) * f.imageW + ix;
+        if (fmt == 0)
+        {
+            size_t plane = static_cast<size_t>(f.imageH) * f.imageW;
+            rgb[0] = static_cast<float>(image[at]);
+            rgb[1] = static_cast<float>(image[plane + at]);
+            rgb[2] = static_cast<float>(image[2 * plane + at]);
+        }
+        else
+        {
+            uchar4 const px = reinterpret_cast<uchar4 const*>(image)[at];
+            rgb[0] = static_cast<float>(fmt == 2 ? px.z : px.x);
+            rgb[1] = static_cast<float>(px.y);
+            rgb[2] = static_cast<float>(fmt == 2 ? px.x : px.z);
+        }
     }
     else
         rgb[0] = rgb[1] = rgb[2] = 0.0f;
