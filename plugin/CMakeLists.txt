@@ -51,6 +51,8 @@ add_library(mae_trt_plugin SHARED
     src/alpha_head_kernels.cu
     src/skip_up_plugin.cpp
     src/skip_up_kernels.cu
+    src/sparse_up21_plugin.cpp
+    src/sparse_up21_kernels.cu
     src/guided_upsample_kernels.cu
     src/blend_plugin.cpp
     src/blend_kernels.cu
