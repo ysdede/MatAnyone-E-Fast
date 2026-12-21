@@ -85,7 +85,8 @@ inline int64_t volume(nvinfer1::PluginTensorDesc const& d)
 //! FP16 builder passes inserting Float<->Half casts over raw byte data.
 inline bool bytesFormat(nvinfer1::PluginTensorDesc const& d)
 {
-    return d.type == nvinfer1::DataType::kHALF && d.format == nvinfer1::TensorFormat::kLINEAR;
+    return (d.type == nvinfer1::DataType::kHALF || d.type == nvinfer1::DataType::kFLOAT)
+        && d.format == nvinfer1::TensorFormat::kLINEAR;
 }
 
 //! Number of 16-bit words that hold the image's bytes.
