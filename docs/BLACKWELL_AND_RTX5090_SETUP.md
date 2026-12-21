@@ -100,6 +100,26 @@ Outputs generated automatically:
 
 > Clone `https://github.com/ysdede/MatAnyone-E-Fast` (`main` branch), follow `docs/BLACKWELL_AND_RTX5090_SETUP.md`, build the native CUDA plugin (`python -m matanyone_e_trt.plugin --clean`), ensure the GPU is idle (`nvidia-smi`), and run:
 > ```bash
-> python -m tools.bench_realtime_matrix --resolutions 1080p,1440p,4k --workspace-gb 8 --clear-timing-cache --soak-frames 1500
+> python -m tools.bench_realtime_matrix --resolutions 1080p,1440p,4k --workspace-gb 12 --clear-timing-cache --soak-frames 1500
 > ```
-> Report the generated `work/BENCH_REPORT_*.md` table and compare every resolution against the RTX 5090 targets (`1080p@120 = 8.33 ms`, `1440p@90 = 11.11 ms`, `4K@60 = 16.67 ms`).
+> Report the generated `work/BENCH_REPORT_*.md` table and compare every resolution against the RTX 5090 targets (`1080p@120 = 8.33 ms`, `1440p@90 = 11.11 ms`, `4K@60 = 16.67 ms`). Then evaluate the RTX 5090-specific candidates in Section 5 if any target is not yet met.
+
+---
+
+## 5. Optimizations Worth Re-Testing Specifically on RTX 5090 (`32 GB`, `170 SMs`, `1792 GB/s`, `PCIe 5.0 x16`)
+
+Several optimizations were neutral or constrained on the **8 GB RTX 5060 Ti (`36 SMs`, `448 GB/s`, low PCIe bandwidth)** but live in a very different regime on an **RTX 5090**:
+
+1. **Larger TensorRT Workspace (`--workspace-gb 12` to `16`) + `--opt-level 5`:**
+   - On 8 GB VRAM, `--workspace-gb` had to be capped at `3.0 GB`, which can prune high-throughput 1440p/4K split-K and persistent-tile tactics. Re-test `1440p` and `4k` with `--workspace-gb 12 --opt-level 5`.
+2. **Native 4K (`3840×2160`) Strongly-Typed `FP8` (`FLOAT8E4M3FN`):**
+   - At 1080p (`batch=1`) on RTX 5060 Ti, Q/DQ launch/cast overhead offset FP8 Tensor Core gains (`7.26 ms` vs `7.17 ms`). At **Native 4K**, feature maps are **4× larger**, amortizing Q/DQ overhead — worth re-testing on `encode` + `decode` (keeping `ObjectTransformer`'s `GreaterOrEqual`/`Where`/`LayerNorm` in FP32 so `MAD×1000` stays `< 0.5`).
+3. **Auxiliary Streams (`--max-aux-streams 2..4` in `build.py`):**
+   - With **170 SMs** (4.7× RTX 5060 Ti), single-stream `batch=1` layers under-utilize the GPU. Allowing TensorRT auxiliary streams lets parallel ResNet skip/branch convs execute concurrently and can cut `memorize` jitter (`+1.1 ms` → `~0.2 ms`).
+4. **PCIe 5.0 x16 Host↔GPU Overlap (`async_preview` + Camera `lookahead`):**
+   - On a PCIe-bandwidth-limited host, H2D/D2H transfers stall the pipeline. On PCIe 5.0 x16, verify `tools.check_live_perf --video <1080p/4k.mp4> --mask <mask.png>` and host-backed camera `lookahead` overlap (still keep single-stream serial for purely VRAM-resident zero-copy frames).
+5. **Re-Check Draft PR #10 (`MaeStemUp` + `MaeSkipUpConv1`) at Native 4K / Newer TensorRT (`10.17+`):**
+   - On RTX 5060 Ti + TRT 10.16, the `MaeStemUp` kernel itself ran in `0.579 ms` (`-1.14 ms` faster than Stock `up_4_2`) but was blocked by a `2.77 ms` Myelin `stem` boundary reformat. Re-check on newer TensorRT versions and at Native 4K (where it eliminates `1.06 GB/frame` of DRAM traffic).
+6. **Multi-Camera Concurrent Streams:**
+   - Because 1080p `batch=1` will not saturate 170 SMs / 32 GB VRAM on an RTX 5090, benchmark running 2–4 independent `MattingPipeline` instances on separate CUDA streams for multi-camera production setups.
+
