@@ -116,4 +116,12 @@ MAE_EXPORT int maeAlphaHead(mae::AlphaParams const* p, mae::AlphaTensors const* 
     if (mae::alphaUnsupported(*p) != nullptr) return -1;
     return mae::alphaEnqueue(*p, *t, alpha, pooled, static_cast<cudaStream_t>(stream));
 }
+
+MAE_EXPORT void maeSetImageLayout(int mode) { mae::setImageLayout(mode); }
+MAE_EXPORT int maeGetImageLayout() { return mae::imageLayout(); }
+
+MAE_EXPORT int maeUnpackRgba(uint8_t const* rgba, int height, int width, int bgra, uint8_t* planarRgb, void* stream)
+{
+    return mae::unpackRgbaEnqueue(rgba, height, width, bgra, planarRgb, static_cast<cudaStream_t>(stream));
+}
 }

@@ -32,4 +32,7 @@ char const* frameEntryUnsupported(FrameEntryParams const& p);
 //! error code.
 int frameEntryEnqueue(FrameEntryParams const& p, void const* image, void* out, Strides outStrides,
     cudaStream_t stream);
+int imageLayout();
+void setImageLayout(int mode);
+int unpackRgbaEnqueue(uint8_t const* rgba, int height, int width, int bgra, uint8_t* planarRgb, cudaStream_t stream);
 } // namespace mae
