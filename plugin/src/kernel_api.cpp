@@ -9,6 +9,7 @@
 #include "gates_kernels.h"
 #include "token_map_kernels.h"
 #include "skip_up_kernels.h"
+#include "guided_upsample_kernels.h"
 #include "sparse_refine_kernels.h"
 #include "uncertainty_kernels.h"
 
@@ -115,5 +116,11 @@ MAE_EXPORT int maeAlphaHead(mae::AlphaParams const* p, mae::AlphaTensors const* 
 {
     if (mae::alphaUnsupported(*p) != nullptr) return -1;
     return mae::alphaEnqueue(*p, *t, alpha, pooled, static_cast<cudaStream_t>(stream));
+}
+
+MAE_EXPORT int maeGuidedUpsample4K(float const* alphaLo, int hLo, int wLo, int loStride,
+    uint8_t const* rgbaHi, int hHi, int wHi, float eps, float* alphaHi, void* stream)
+{
+    return mae::guidedUpsample4KEnqueue(alphaLo, hLo, wLo, loStride, rgbaHi, hHi, wHi, eps, alphaHi, static_cast<cudaStream_t>(stream));
 }
 }
