@@ -61,38 +61,69 @@ Outputs generated automatically:
 - `work/bench_results_<gpu_name>.json` — machine-readable timings, percentiles (`p50/p95/p99/max`), `MAD×1000`, `dtSSD×1000`, `wrong_patch_px`, soak telemetry.
 - `work/BENCH_REPORT_<gpu_name>.md` — ready-to-compare Markdown table.
 
-### Target Performance Matrix (RTX 5090 vs Measured Baselines)
+### Verified Performance Matrix (L4 vs RTX 5060 Ti vs RTX 5090, `--tiling 0` on `decode`)
 
-| Resolution / Pipeline | Colab L4 (`sm_89`, 24 GB) | RTX 5060 Ti (`sm_120`, 8 GB) | **RTX 5090 Target** |
-| :--- | :---: | :---: | :---: |
-| **1080p Zero-Copy (`alpha_ready`)** | `21.41 ms` (`19.15 ms` w/ INT8) | **`18.68 ms` (`53.5 FPS`)** / `45.2 FPS` E2E | **≤ 8.33 ms (`120 FPS`)** |
-| **1440p Zero-Copy (`alpha_ready`)** | `~41.7 ms` | — | **≤ 11.11 ms (`90 FPS`)** |
-| **4K Hybrid `1080p → 4K GuidedRGB`** | `22.31 ms` (`44.8 FPS`) | **`19.17 ms` (`52.2 FPS`)**, `2.1 GB` VRAM | **≤ 8.6 ms (`~115 FPS`)** |
-| **4K Hybrid `1440p → 4K GuidedRGB`** | `42.11 ms` (`23.8 FPS`) | — | **≤ 16.67 ms (`60+ FPS`)** |
-| **Native 4K Zero-Copy (`alpha_ready`)** | `95.06 ms` (`8.8 FPS`) | `88.36 ms` (`9.6 FPS`) | **≤ 16.67 ms (`60 FPS`)** |
+| Resolution / Pipeline | Colab L4 (`sm_89`, 24 GB) | RTX 5060 Ti (`sm_120`, 8 GB) | **RTX 5090 (`sm_120`, 32 GB) Measured** | **Target** |
+| :--- | :---: | :---: | :---: | :---: |
+| **1080p Zero-Copy (`alpha_ready` / `synced`)** | `21.41 ms` (`19.15 ms` INT8) | **`18.68 ms` (`53.5 FPS`)** / `45.2 FPS` | **`4.91 ms` (`203.8 FPS`) / `172.76 FPS`** | ✅ 120 FPS |
+| **1440p Zero-Copy (`alpha_ready` / `synced`)** | `~41.7 ms` | — | **`9.02 ms` (`110.8 FPS`) / `95.11 FPS`** | ✅ 90 FPS |
+| **4K Hybrid `1080p → 4K GuidedRGB`** | `22.31 ms` (`44.8 FPS`) | **`19.17 ms` (`52.2 FPS`)**, `2.1 GB` VRAM | **`5.02 ms` (`199.2 FPS`) / `168.48 FPS`** (`0.094 ms` kernel) | ✅ 60 FPS |
+| **4K Hybrid `1440p → 4K GuidedRGB`** *(recommended 4K)* | `42.11 ms` (`23.8 FPS`) | — | **`9.13 ms` (`109.5 FPS`) / `93.76 FPS`** (`0.092 ms` kernel) | ✅ 60 FPS |
+| **Native 4K Zero-Copy (`alpha_ready` / `synced`)** | `95.06 ms` (`8.8 FPS`) | `88.94 ms` (`11.2 FPS`) / `9.53 FPS` | **`20.58 ms` (`48.6 FPS`) / `41.69 FPS`** | ❌ 60 FPS |
+| **3× Concurrent 1080p Streams (Multi-Camera)** | — | — | **`187.3 FPS` agg. (`61.94 FPS`/stream)**, `MAD=0` | ✅ 3×60 FPS |
+
+All stock resolutions verified with `MAD×1000 = 0.0000`, `dtSSD×1000 = 0.0000`, `wrong_patch = 0 px`, and non-empty alpha sanity PASS.
 
 ---
 
 ## 3. Hard-Won Engineering Lessons (Do Not Repeat These Dead Ends!)
 
-1. **Always Clear `work/timing-*.cache` After Any Contended Run:**
+1. **CRITICAL — Disable TensorRT Spatial Tiling (`--tiling 0`) on Plugin `decode` Engines (PR #15 / #16):**
+   - TensorRT 10.16 `--tiling 3 (FULL)` inserts L2-tiling (`l2tc`) split convolutions in `up_16_8`/`up_8_4` whenever activations exceed L2 cache size, silently collapsing `decode.engine` to **empty alpha (`0.000`)** on Blackwell `sm_120`: at `1440p`/`4K` on 96 MB L2 GPUs (RTX 5090), and even at **`1080p`** on 32 MB L2 GPUs (RTX 5060 Ti).
+   - `matanyone_e_trt/build.py` now defaults to `tiling=0` for all plugin `decode` / `decode_still` networks (3× faster builds, equal/better runtime latency, 100% valid alpha).
+2. **Stock 2-Plugin `decode.engine` `RGBA8` Myelin `__myl_Move` Truncation (Fixed in PR #15):**
+   - Because `image` is declared as `3*H*W` bytes (`frame_words`), Myelin's `__myl_Move` copies only `3*H*W` bytes into internal scratch when two plugins (`MaeSkipUp` + `MaeAlphaHead`) read `image`, truncating the bottom 25% of a `4*H*W` `RGBA8` buffer (`124,786 px` wrong patch at 4K).
+   - Unpacking GPU-resident `RGBA8`/`BGRA8` in-place via `kUnpackRgba4` into the fixed-address planar `image` buffer (`8–32 µs` on RTX 5090) keeps CUDA Graphs constant across arbitrary ring-buffer slots with `MAD = 0.0000` and zero OOB reads.
+3. **Always Clear `work/timing-*.cache` After Any Contended Run:**
    If another process was using the GPU during `convert`, TensorRT caches noisy tactic timings and can produce engines 1–2 ms slower. Pass `--clear-timing-cache` when doing clean benchmarks.
-2. **Use `--opt-level 3 --strategies auto`:**
-   On TensorRT 10.16, all 6 video networks only expose `backend strategy 2`. `--opt-level 3 --strategies auto` produces the exact same strategy as `--opt-level 5 --strategies all` in ~1/3 the build time.
-3. **Blackwell (`sm_120`) Optimal Precision is Weak-Typed FP16 (Not Legacy INT8, Not Q/DQ FP8):**
+4. **Use `--opt-level 3 --strategies auto`:**
+   On TensorRT 10.16, `--opt-level 5`, `16 GiB` workspace, and `--max-aux-streams 2..4` were A/B-B/A verified on RTX 5090 (`20.53–20.60 ms` vs `20.55 ms` baseline — within noise). `--opt-level 3 --strategies auto` gives identical performance in ~1/3 the build time.
+5. **Blackwell (`sm_120`) Optimal Precision is Weak-Typed FP16 (Not Legacy INT8, Not Q/DQ FP8):**
    - **Legacy INT8 (`BuilderFlag.INT8`):** Big win on Ada L4 (`sm_89`: `+15.5%` E2E FPS), but **slower** on GeForce Blackwell (`encode`: `7.14 → 7.70 ms`).
-   - **Strongly-Typed FP8 (`FLOAT8E4M3FN`):** Fuses cleanly via `INetworkDefinition.add_quantize(..., FP8)` and shrinks engines by 34–42% with 0 wrong patches (`MAD×1000 = 0.1893`), but at `batch=1` Q/DQ cast overhead offsets Tensor Core gains (`encode`: `7.26 ms` vs Weak-Typed FP16 `7.17 ms`).
-4. **Keep `PACKED_EXCHANGE = HWC8` on Blackwell:**
+   - **Strongly-Typed FP8 (`FLOAT8E4M3FN`):** Measured on both RTX 5060 Ti (`1080p`) and RTX 5090 (`Native 4K`: `24.99 ms` vs `20.58 ms` stock FP16, `MAD×1000 = 0.317`, `593 px` wrong patch). Q/DQ overhead outweighs Tensor Core gains at `batch=1`.
+6. **Keep `PACKED_EXCHANGE = HWC8` on Blackwell:**
    Removing `stem`/`f4`/`f8` from `PACKED_EXCHANGE` saved `-0.38 ms` in `decode` but added `+0.57 ms` in `encode` (net `+0.51 ms` regression).
-5. **Do Not Use Dual-Stream `lookahead_stream` When Frames Are Already in VRAM:**
-   When frames are GPU-resident (zero PCIe H2D), `encode` and `decode` already saturate SMs/bandwidth; overlapping `encode(t+1)` adds 0–0.5% throughput while inflating per-frame latency (`21 → 26–46 ms`). Single-stream serial + `on_matte` fence handoff is optimal.
-6. **Already Merged Fixes in `main` (PRs #5–#9, #11):**
-   - Blackwell `sm_120` `kHALF` byte-carrier + FP32 INT8 calibration fix (#5)
-   - Windows NVDEC + CUDA Graph capture `GATE.encoder_call()` fix (#6)
-   - `kUnpack4 (__byte_perm)` (2.46× faster) + `async_preview` + shape-safe `_same` (#7)
-   - Direct GPU-resident `RGBA8/BGRA8` input (`maeSetImageLayout(1)`) (#8)
-   - Single-pass 3×3 RGB Guided Filter `maeGuidedUpsample4K` (`0.38–0.42 ms`) (#9)
-   - 24/7 live-stream `obj_mem_window=200` zero-sync EMA decay (#11) — prevents FP32 saturation after ~20–30 minutes of continuous broadcast while remaining 100% bit-exact (`0.00e+00`) on `< 1000`-frame clips.
+7. **Single-Stream Serial for Pure VRAM Inputs; `lookahead` + `async_preview` for Host-Decoded Video:**
+   - When frames are already in VRAM, single-stream serial + `on_matte` fence handoff is optimal.
+   - For host-decoded cameras/files over PCIe 5.0, `lookahead` + `async_preview` verified `MAD = 0` speedups on RTX 5090 (`1080p: 6.06 → 5.69 ms`, `4K: 24.80 → 24.39 ms`).
+8. **Draft PR #10 (`MaeStemUp` + `MaeSkipUpConv1`):**
+   Measured slower on Blackwell TensorRT 10.16 at both `1080p` (`+2.7 ms`) and `Native 4K` on RTX 5090 (`23.28 ms` vs `20.58 ms` stock) due to Myelin `stem` boundary reformats. Kept as Draft for Ada `sm_89` only.
+
+---
+
+## 4. Reverted Experiment Record: PR #14 (`MaeSparseUp21Alpha`)
+
+PR #14 (`9e98b86`) attempted to replace the 6-layer full-res `up_2_1` decoder tail with a `16×16` tile-skipping CUDA kernel gated by a `5×5` (`32 px`) halo on `last_mask16`. It was **cleanly reverted from `main`** after cross-clip RTX 5090 A/B-B/A testing revealed severe accuracy regressions and limited gain on high-bandwidth GPUs:
+
+- **Measured RTX 5090 results (`--tiling 0`):**
+  - `1080p`: `4.89 → 4.80 ms` (`sample1`: `121 px` wrong patch; `sample2`: **`57,515 px`** on `50/60` frames)
+  - `Native 4K`: `20.53 → 19.19 ms` (`sample1`: `1,506 px`; `sample2`: **`433,105 px`** on `59/60` frames; sudden zoom: **`648,939 px`** on `59/60` frames)
+- **Three diagnosed root causes (if ever revisited):**
+  1. **Tile-border receptive field truncation:** 3 consecutive `3×3` convs (`Conv1`, `Conv2`, `AlphaHead`) require `22×22 → 20×20 → 18×18 → 16×16` shared buffers (original `20×20 / 18×18` dropped outer `Conv2` taps; expanding to `22×22 / 20×20` cut `sample1` wrong patch from `121 → 1 px` at 1080p and `1,522 → 103 px` at 4K).
+  2. **`g1` sensory memory zeroing:** Skipped tiles wrote `g1[0..15] = 0.0f` and clamped `g1[16]` instead of true pooled pre-ReLU features/logits (`|g1| ≈ 1.57`, `logit ≈ -0.64`), causing cumulative GRU `sensory` drift on challenging scenes (`sample2`).
+  3. **Previous-frame-only (`t-1`) gating:** Fixed `32 px` halo on `last_mask16` misses fast motion (`> 32 px/frame` at 4K) and sudden zooms; future attempts would need current-frame `t` gating via `/fuse/object_transformer/gates.1/MaeChannelGate_output_1`.
+
+---
+
+## 5. Experimental / Future TODOs (Archived Off `main`)
+
+1. **Fixed-Shot Native-Pixel ROI with 24 px Guard-Ring Auto-Fallback (`SafeRoiMatting`):**
+   - Prototype archived on branch `exp/guard-ring-roi-wrapper` (`matanyone_e_trt/roi.py`, `tools/bench_roi_vs_full.py`) — intentionally **not merged into `main`**.
+   - **Measured on RTX 5060 Ti (`3840×2160` full vs `1920×1080` native-pixel ROI, ~2–4.5% studio subject area):**
+     - **Speed:** **4.6× faster** (`89.3 ms → 19.3 ms`), and guard ring caught a 2.2× sudden zoom on frame 18 (`962k px → 314k px`).
+     - **Caveat:** Even on static shots, cropping changes `ObjectTransformer`'s global background context (`MAD×1000 = 0.81–1.68`, `~31k px` disagreement vs full-frame 4K) and fallback adds a 1-frame `n_warmup=2` spike. Prefer **`1440p → 4K GuidedRGB`** (`9.13 ms / 93.76 FPS` on RTX 5090, `0` crop edge cases) for production.
+2. **2–4 Frame Buffered Lookahead / Event-Gated `mask_encode`:**
+   - For pipelines tolerating 2–4 frames of latency (`[t-1, t, t+1]` GPU ring buffer), test conditional `mask_encode` skipping on near-static frames (strictly gated by `dtSSD×1000`) and `batch=2` `encode` weight amortization.
 
 ---
 
