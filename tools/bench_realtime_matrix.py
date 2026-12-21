@@ -192,8 +192,6 @@ def bench_zerocopy(
                 )
                 a0 = out_4k_ring[0]
         pipe.sync()
-        if direct_rgba:
-            lib.maeSetImageLayout(1)
         return a0
 
     def step_frame(fi: int, sync_each: bool):
@@ -210,7 +208,12 @@ def bench_zerocopy(
                 rgba_ring[slot].copy_(rgba_frames[fi])
 
             if direct_rgba:
-                img_in = rgba_views[slot]
+                # Stock 2-plugin decode engines let Myelin copy `image` (3*H*W bytes) via __myl_Move,
+                # which truncates the bottom 25% of a 4*H*W RGBA8 buffer if read raw. Unpack in-place
+                # on GPU directly into fixed-address pipe.image (~8-32 us on RTX 5090, 0 extra D2D copy,
+                # CUDA-Graph-safe for arbitrary ring-buffer addresses, zero OOB reads).
+                lib.maeUnpackRgba(rgba_ring[slot].data_ptr(), h_img, w_img, 0, pipe.image.data_ptr(), stream.cuda_stream)
+                img_in = pipe.image
             else:
                 lib.maeUnpackRgba(rgba_ring[slot].data_ptr(), h_img, w_img, 0, temp_rgb.data_ptr(), stream.cuda_stream)
                 pipe.image.copy_(temp_rgb)
@@ -466,28 +469,37 @@ def bench_nvdec_nvenc_1080p(mdir: Path) -> Dict:
 
 def write_markdown_report(report: Dict, md_path: Path):
     env = report["env"]
+    counts = ", ".join(f"{k}: {v.get('frames', '?')}f" for k, v in report["resolutions"].items())
     lines = [
         f"# MatAnyone-E-Fast Benchmark Report — {env['gpu_name']}",
         "",
         f"- **GPU:** `{env['gpu_name']}` ({env['vram_total_mb']} MB VRAM, Driver `{env['driver']}`)",
         f"- **Stack:** `{env['os']}` | PyTorch `{env['torch']}` | CUDA `{env['cuda']}` | TensorRT `{env['tensorrt']}`",
         "",
-        "## 1. Zero-Copy VRAM Matrix (96 frames)",
+        f"## 1. Zero-Copy VRAM Matrix ({counts})",
         "",
-        "| Resolution | Mode | `queued / synced` FPS | `alpha_ready` (`p50 / p95 / p99`) | Target (`5090`) | `MAD×1000` | Wrong Patch | Peak VRAM |",
-        "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
+        "| Resolution | Mode | `queued / synced` FPS | `alpha_ready` (`p50 / p95 / p99`) | Target (`5090`) | `MAD×1000` | Wrong Patch | Alpha Sanity | Peak VRAM |",
+        "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
     for res_key, rdata in report["resolutions"].items():
         tgt_str = f"{TARGETS_5090_MS[res_key][0]:.0f} FPS ({TARGETS_5090_MS[res_key][1]} ms)" if res_key in TARGETS_5090_MS else "—"
+        san = rdata.get("alpha_sanity", {})
         for mode_label, key in (("Planar RGB ZC", "planar_zc"), ("Direct RGBA8 + Shared R32F", "direct_rgba_zc")):
             d = rdata[key]
             acc = rdata.get("direct_rgba_accuracy", {}) if key == "direct_rgba_zc" else {}
             mad = f"{acc['mad_x1000']:.4f}" if "mad_x1000" in acc else "REF"
             wp = f"{acc['wrong_patch_px']} px" if "wrong_patch_px" in acc else "0 px"
+            mean_key = "planar_mean_alpha" if key == "planar_zc" else "rgba_mean_alpha"
+            if mean_key in san:
+                f0_m, clip_m = san[mean_key]
+                ok_flag = san.get("ok", True)
+                san_str = f"{'PASS' if ok_flag else 'FAIL'} (`f0={f0_m:.3f}`, `avg={clip_m:.3f}`)"
+            else:
+                san_str = "—"
             lines.append(
                 f"| **{res_key}** | {mode_label} | `{d['queued_fps']} / {d['synced_fps']} FPS` | "
                 f"`{d['alpha_p50_ms']} / {d['alpha_p95_ms']} / {d['alpha_p99_ms']} ms` (`{d['alpha_fps']} FPS`) | "
-                f"{tgt_str} | `{mad}` | `{wp}` | `{d['peak_vram_mb']} MB` |"
+                f"{tgt_str} | `{mad}` | `{wp}` | {san_str} | `{d['peak_vram_mb']} MB` |"
             )
 
     if report.get("hybrid_4k_guided"):
@@ -586,6 +598,20 @@ def main():
         rgba_frames, mask_t = load_clip_rgba_gpu(w, h, max_frames=max_f)
         planar_res, ref_a = bench_zerocopy(lib, mdir, rgba_frames, mask_t, direct_rgba=False, collect_alphas=True)
         rgba_res, zc_a = bench_zerocopy(lib, mdir, rgba_frames, mask_t, direct_rgba=True, collect_alphas=True)
+        init_cov = float(mask_t.mean().item())
+        p_f0, p_avg = float(ref_a[0].mean(dtype=np.float64)), float(ref_a.mean(dtype=np.float64))
+        r_f0, r_avg = float(zc_a[0].mean(dtype=np.float64)), float(zc_a.mean(dtype=np.float64))
+        has_nan = bool(np.isnan(ref_a).any() or np.isnan(zc_a).any())
+        # Guard against two collapsed/empty masks reporting MAD=0.0000 as a false pass.
+        min_cov = 0.25 * init_cov if init_cov > 0.01 else 0.0
+        sanity_ok = (not has_nan) and (p_f0 >= min_cov) and (r_f0 >= min_cov) and (p_avg >= min_cov * 0.5) and (r_avg >= min_cov * 0.5)
+        alpha_sanity = {
+            "init_mask_coverage": round(init_cov, 5),
+            "planar_mean_alpha": [round(p_f0, 5), round(p_avg, 5)],
+            "rgba_mean_alpha": [round(r_f0, 5), round(r_avg, 5)],
+            "has_nan": has_nan,
+            "ok": sanity_ok,
+        }
         am = alpha_metrics(zc_a, ref_a)
         acc = {
             "mad_x1000": round(float(am["mad_x1000"]), 4),
@@ -593,14 +619,17 @@ def main():
             "wrong_patch_px": int(am["largest_wrong_patch_pixels"]),
         }
         report["resolutions"][rkey] = {
+            "frames": len(rgba_frames),
             "isolated_ms": iso,
             "planar_zc": planar_res,
             "direct_rgba_zc": rgba_res,
             "direct_rgba_accuracy": acc,
+            "alpha_sanity": alpha_sanity,
         }
         print(f"  [{rkey:5s}] iso={iso}")
         print(f"          Planar ZC : {planar_res['queued_fps']}/{planar_res['synced_fps']} FPS | alpha p50={planar_res['alpha_p50_ms']} ms ({planar_res['alpha_fps']} FPS)")
         print(f"          RGBA8  ZC : {rgba_res['queued_fps']}/{rgba_res['synced_fps']} FPS | alpha p50={rgba_res['alpha_p50_ms']} ms | acc={acc}")
+        print(f"          Sanity    : {'PASS' if sanity_ok else 'FAIL (COLLAPSED/EMPTY ALPHA!)'} | init={init_cov:.4f} | planar=({p_f0:.4f},{p_avg:.4f}) | rgba=({r_f0:.4f},{r_avg:.4f})")
         del rgba_frames, mask_t, ref_a, zc_a
         torch.cuda.empty_cache()
 

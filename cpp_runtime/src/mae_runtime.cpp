@@ -1005,17 +1005,22 @@ static int runStepInternal(MaeSession* s, const void* image_dev, MaeImageLayout 
     s->ti += 1;
 
     void* imgPtr = nullptr;
+    s->pluginApi.setImageLayout(0);
     if (layout == MAE_LAYOUT_PLANAR_RGB)
     {
-        s->pluginApi.setImageLayout(0);
         cudaMemcpyAsync(s->imageBuf.ptr, image_dev, s->imageBuf.bytes, cudaMemcpyDeviceToDevice, stream);
         imgPtr = s->imageBuf.ptr;
     }
     else
     {
-        // Direct zero-copy RGBA8 (1) / BGRA8 (2) read by MaeFrameEntry, MaeSkipUp, MaeAlphaHead!
-        s->pluginApi.setImageLayout(static_cast<int>(layout));
-        imgPtr = const_cast<void*>(image_dev);
+        // GPU-resident RGBA8/BGRA8 -> planar RGB directly into fixed-address imageBuf via kUnpackRgba4.
+        // Avoids TensorRT Myelin __myl_Move truncating 4*H*W buffers to 3*H*W on stock 2-plugin decode
+        // engines, and keeps CUDA Graph input addresses constant across caller ring-buffer slots.
+        int bgra = (layout == MAE_LAYOUT_BGRA8) ? 1 : 0;
+        int rc = s->pluginApi.unpackRgba(static_cast<const uint8_t*>(image_dev), s->geo.height, s->geo.width,
+            bgra, static_cast<uint8_t*>(s->imageBuf.ptr), stream);
+        if (rc != 0) return fail("maeUnpackRgba failed in maeStep", rc);
+        imgPtr = s->imageBuf.ptr;
     }
 
     if (!s->enc.execute(stream, {{"image", imgPtr}})) return -1;
