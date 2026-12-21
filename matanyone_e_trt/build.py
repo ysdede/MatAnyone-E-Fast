@@ -424,9 +424,11 @@ def build_all(model: Path, engine_dir: Path = None, only: Iterable[str] = None, 
     for name, quantized in jobs:
         precision = network_precision(name, geo, int8=quantized)
         how = "FP32" if not precision.fp16 else "FP32 with FP16 parts" if "" in precision.fp32 else "mixed FP16/FP32"
-        # TensorRT 10.16 full spatial tiling on high-resolution (>1080p) plugin decoders can
-        # collapse features between g16 and g8 to empty alpha on Blackwell (sm_120).
-        net_tiling = (0 if (geo.plugin and name in ("decode", "decode_still") and geo.H * geo.W > 1920 * 1088) else 3) \
+        # TensorRT 10.16 full spatial L2-tiling (`l2tc`) on plugin decoders can collapse features
+        # between g16 and g8 to empty alpha on Blackwell (sm_120) — even at 1080p on 32 MB L2 GPUs
+        # (RTX 5060 Ti) and at 1440p/4K on 96 MB L2 GPUs (RTX 5090). Default to tiling=0 for all
+        # plugin decoders (also builds 3x faster and runs at equal/better latency).
+        net_tiling = (0 if (geo.plugin and name in ("decode", "decode_still")) else 3) \
             if default_tiling is None else default_tiling
         tiling_note = " [tiling=0]" if default_tiling is None and net_tiling == 0 else ""
         print(f"Building {name} ({'INT8 where that is faster, the rest ' if quantized else ''}{how}{tiling_note}) ...", flush=True)
@@ -558,7 +560,7 @@ def add_build_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--workspace-gb", type=float, default=8.0, help="builder workspace limit (default 8)")
     parser.add_argument("--avg-timing", type=int, default=16, help="timing iterations averaged per tactic")
     parser.add_argument("--tiling", type=int, default=None, choices=[0, 1, 2, 3],
-                        help="tiling optimisation level (default: auto = 0 for >1080p plugin decoders, 3 otherwise)")
+                        help="tiling optimisation level (default: auto = 0 for plugin decoders, 3 otherwise)")
     parser.add_argument("--tf32", action="store_true", help="allow TF32 in FP32 layers (off by default)")
     parser.add_argument("--strategies", default="all", choices=("all", "auto"),
                         help="all (default): build every engine with each of TensorRT's ways of compiling a network "
