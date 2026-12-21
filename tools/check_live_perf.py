@@ -1,5 +1,6 @@
 """Run with python -m tools.check_live_perf [--video clip.mp4 --mask mask.png]."""
 import argparse
+import ctypes
 import hashlib
 import statistics
 
@@ -30,6 +31,20 @@ def elapsed(graph):
     end.record()
     end.synchronize()
     return start.elapsed_time(end) * 10  # us per launch
+
+
+def check_rgba_unpack():
+    lib = ctypes.CDLL(str(plugin.library_path()))
+    unpack = lib.maeUnpackRgba
+    unpack.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                       ctypes.c_void_p, ctypes.c_void_p]
+    for h, w in [(1, 4), (13, 84), (1080, 1920), (2160, 3840)]:
+        rgba = torch.randint(256, (h, w, 4), dtype=torch.uint8, device="cuda")
+        out = torch.empty((3, h, w), dtype=torch.uint8, device="cuda")
+        for bgra in (False, True):
+            rc = unpack(rgba.data_ptr(), h, w, bgra, out.data_ptr(), torch.cuda.current_stream().cuda_stream)
+            ref = rgba[..., :3].permute(2, 0, 1)
+            assert rc == 0 and torch.equal(out, ref.flip(0) if bgra else ref), (h, w, bgra)
 
 
 def check_unpack():
@@ -96,6 +111,7 @@ def main():
     check_camera()
     with torch.cuda.stream(torch.cuda.Stream()):
         check_unpack()
+        check_rgba_unpack()
     if args.video:
         baseline = trial(args, False, True)
         candidate = trial(args, True, True)

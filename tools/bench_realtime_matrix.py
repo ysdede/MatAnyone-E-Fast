@@ -502,6 +502,11 @@ def write_markdown_report(report: Dict, md_path: Path):
                 f"{tgt_str} | `{mad}` | `{wp}` | {san_str} | `{d['peak_vram_mb']} MB` |"
             )
 
+    for key, result in report["resolutions"].items():
+        if result.get("alpha_sanity", {}).get("ok") is False:
+            lines += ["", f"**Invalid {key} alpha.** Discard these timings and any hybrid "
+                      f"timings using {key} as the source."]
+
     if report.get("hybrid_4k_guided"):
         lines += [
             "",
@@ -604,7 +609,13 @@ def main():
         has_nan = bool(np.isnan(ref_a).any() or np.isnan(zc_a).any())
         # Guard against two collapsed/empty masks reporting MAD=0.0000 as a false pass.
         min_cov = 0.25 * init_cov if init_cov > 0.01 else 0.0
-        sanity_ok = (not has_nan) and (p_f0 >= min_cov) and (r_f0 >= min_cov) and (p_avg >= min_cov * 0.5) and (r_avg >= min_cov * 0.5)
+        # An infinite mean passes a lower-bound check, and tiny foreground masks
+        # have min_cov=0. Neither case should hide an invalid first matte.
+        means_finite = bool(np.isfinite([p_f0, r_f0, p_avg, r_avg]).all())
+        nonempty = init_cov == 0 or (p_f0 > 0 and r_f0 > 0)
+        sanity_ok = (not has_nan and means_finite and nonempty
+                     and p_f0 >= min_cov and r_f0 >= min_cov
+                     and p_avg >= min_cov * 0.5 and r_avg >= min_cov * 0.5)
         alpha_sanity = {
             "init_mask_coverage": round(init_cov, 5),
             "planar_mean_alpha": [round(p_f0, 5), round(p_avg, 5)],
