@@ -91,6 +91,23 @@ __global__ void kUnpack(uint8_t const* pixels, size_t stride, uint8_t* rgb, int 
     rgb[2 * plane + i] = pixel[last];
 }
 
+// Four interleaved pixels span three words. Gather channel bytes with PRMT
+// and store one aligned word per plane. The scalar path also handles row padding.
+template<bool BGR>
+__global__ void kUnpack4(unsigned const* pixels, unsigned* rgb, size_t groups)
+{
+    size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i >= groups) return;
+    unsigned a = pixels[3 * i], b = pixels[3 * i + 1], c = pixels[3 * i + 2];
+    // Byte indices in a,b,c: 0369, 147A, 258B.
+    unsigned first = __byte_perm(__byte_perm(a, b, 0x0630), c, 0x5210);
+    unsigned green = __byte_perm(__byte_perm(a, b, 0x0741), c, 0x6210);
+    unsigned last = __byte_perm(__byte_perm(a, b, 0x0052), c, 0x7410);
+    rgb[i] = BGR ? last : first;
+    rgb[groups + i] = green;
+    rgb[2 * groups + i] = BGR ? first : last;
+}
+
 struct ShowParams
 {
     int h, w, oh, ow, channels, first, last, composite;
@@ -200,6 +217,19 @@ extern "C" int maeUnpack(MaeUnpackArgs const* args, void* stream)
         cudaError_t error = cudaMemcpyAsync(const_cast<uint8_t*>(args->pixels), args->host, bytes,
             cudaMemcpyHostToDevice, static_cast<cudaStream_t>(stream));
         if (error != cudaSuccess) return static_cast<int>(error);
+    }
+    size_t count = static_cast<size_t>(args->height) * args->width;
+    if (args->stride == 3 * static_cast<size_t>(args->width) && count % 4 == 0
+        && (reinterpret_cast<uintptr_t>(args->pixels) | reinterpret_cast<uintptr_t>(args->rgb)) % 4 == 0)
+    {
+        auto src = reinterpret_cast<unsigned const*>(args->pixels);
+        auto dst = reinterpret_cast<unsigned*>(args->rgb);
+        unsigned blocks = static_cast<unsigned>((count / 4 + 255) / 256);
+        if (args->bgr)
+            kUnpack4<true><<<blocks, 256, 0, static_cast<cudaStream_t>(stream)>>>(src, dst, count / 4);
+        else
+            kUnpack4<false><<<blocks, 256, 0, static_cast<cudaStream_t>(stream)>>>(src, dst, count / 4);
+        return static_cast<int>(cudaGetLastError());
     }
     dim3 block(32, 8);
     dim3 grid((args->width + block.x - 1) / block.x, (args->height + block.y - 1) / block.y);
