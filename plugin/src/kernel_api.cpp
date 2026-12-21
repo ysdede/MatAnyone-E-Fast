@@ -9,6 +9,7 @@
 #include "gates_kernels.h"
 #include "token_map_kernels.h"
 #include "skip_up_kernels.h"
+#include "guided_upsample_kernels.h"
 #include "sparse_refine_kernels.h"
 #include "uncertainty_kernels.h"
 
@@ -123,5 +124,11 @@ MAE_EXPORT int maeGetImageLayout() { return mae::imageLayout(); }
 MAE_EXPORT int maeUnpackRgba(uint8_t const* rgba, int height, int width, int bgra, uint8_t* planarRgb, void* stream)
 {
     return mae::unpackRgbaEnqueue(rgba, height, width, bgra, planarRgb, static_cast<cudaStream_t>(stream));
+}
+
+MAE_EXPORT int maeGuidedUpsample4K(float const* alphaLo, int hLo, int wLo, int loStride,
+    uint8_t const* rgbaHi, int hHi, int wHi, float eps, float* alphaHi, void* stream)
+{
+    return mae::guidedUpsample4KEnqueue(alphaLo, hLo, wLo, loStride, rgbaHi, hHi, wHi, eps, alphaHi, static_cast<cudaStream_t>(stream));
 }
 }

@@ -118,9 +118,11 @@ class MemoryBank:
 class MattingPipeline:
     """Upstream's `InferenceCore` for one object, without long-term memory, on fixed-size frames."""
 
-    def __init__(self, backend, geo: Geometry):
+    def __init__(self, backend, geo: Geometry, obj_mem_window: Optional[int] = 200):
         self.backend, self.geo = backend, geo
         self.device = backend.device
+        self.obj_mem_window = obj_mem_window  # memorize updates (~1000 frames at mem_every=5); None = unbounded
+        self._obj_mem_updates = 0
         self.memory = MemoryBank(geo, backend)
         # State carried from frame to frame. These are owned here (copied out of the backend's
         # output buffers, which the next call overwrites); the rest are read straight from the
@@ -227,6 +229,12 @@ class MattingPipeline:
             if bank:
                 self.memory.clear()
             st["obj_mem"].zero_()
+            self._obj_mem_updates = 0
+        elif self.obj_mem_window and self._obj_mem_updates >= self.obj_mem_window:
+            # Keep running sums bounded for long-running / 24-7 live streams without CPU-GPU sync:
+            # `obj_values = obj_mem[..., :-1] / (obj_mem[..., -1:] + 1e-4)` is scale-invariant, so
+            # uniform EMA decay preserves the ratio while preventing FP32 mantissa saturation.
+            st["obj_mem"].mul_((self.obj_mem_window - 1.0) / self.obj_mem_window)
         # The deep update of the sensory memory, which upstream does on the same frames. It and
         # the memory entry read the same things and write different ones, and neither fills the
         # GPU: where the backend can, the update runs on a second stream next to the entry.
@@ -246,6 +254,7 @@ class MattingPipeline:
                                obj_mem=st["obj_mem"], key=feats["key"], shrink_root=feats["shrink_root"])
         st["obj_mem"].copy_(out["obj_mem_out"])
         st["obj_values"].copy_(out["obj_values"])
+        self._obj_mem_updates += 1
         if bank:
             self.memory.add(out)
         if side is None:

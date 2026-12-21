@@ -302,6 +302,28 @@ everything `MattingPipeline` does. If you call an engine yourself on a stream of
   through a Tk image, which takes about 6 ms. What the screen adds after that (the desktop's
   compositor and the monitor's refresh) is outside the tool.
 
+### Live performance checks
+
+With `--show`, a dedicated CUDA stream downloads the composite while the inference
+stream prepares the next frame. Use `--sync-preview` to compare with the serial
+path. Recording always uses the serial path. Neither mode skips the wait for
+the preview before the callback.
+
+Build the plugin from this checkout for the packed RGB/BGR kernel. With engines
+already built for the clip, run from the repository root.
+
+```bash
+python -m matanyone_e_trt.plugin
+python -m tools.check_live_perf --video clip.mp4 --mask first_frame_mask.png
+```
+
+Without the clip arguments the check stops after camera equality and unpack tests.
+The kernel timings exclude upload and use a misaligned output to force the scalar
+reference, so compare against a build from the base commit for an aligned baseline.
+The clip test checks exact alpha and preview hashes for 32 frames, then runs four
+unpaced trials without hashing or GUI drawing. Compare steady process times and
+p90 across both run orders. File decoding can affect arrival latency.
+
 ## GPU memory
 
 What each tool takes on the GPU at its peak, on top of its CUDA context, with the default FP16
