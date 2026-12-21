@@ -525,14 +525,16 @@ class FrameReader:
                 while frame is not None and (max_frames is None or i < max_frames):
                     slot = ring[i % len(ring)]
                     y, uv = planes(frame)
-                    with torch.cuda.stream(default):
-                        slot[:height].copy_(y)
-                        slot[height:].view(height // 2, width // 2, 2).copy_(uv)
-                    default.synchronize()
+                    with GATE.encoder_call():  # default stream + NVDEC conflict with CUDA graph capture
+                        with torch.cuda.stream(default):
+                            slot[:height].copy_(y)
+                            slot[height:].view(height // 2, width // 2, 2).copy_(uv)
+                        default.synchronize()
                     self._note_terms(slot, frame)
                     del y, uv, frame  # the surface goes back to the decoder, which has few of them
                     yield slot
-                    frame, i = next(frames, None), i + 1
+                    with GATE.encoder_call():
+                        frame, i = next(frames, None), i + 1
             finally:
                 container.close()
 
