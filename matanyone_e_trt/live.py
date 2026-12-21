@@ -145,8 +145,13 @@ COMMON_RATES = (5, 7.5, 10, 12, 12.5, 15, 20, 24, 25, 30, 48, 50, 60, 72, 75, 90
 
 
 def _same(a: np.ndarray, b: np.ndarray) -> bool:
-    """Whether two frames are equal byte for byte. A camera's frames differ in their noise, so a
-    thin sample settles nearly every case; the full comparison is paid for repeats only."""
+    """Check a short contiguous strip first. The centre usually has sensor noise
+    even with letterboxing. Only an exact match can suppress a frame."""
+    if a.shape != b.shape or a.ndim != 3 or a.shape[0] == 0 or a.shape[1] < 32:
+        return bool(np.array_equal(a, b))
+    y, x = a.shape[0] // 2, max(0, a.shape[1] // 2 - 16)
+    if a[y, x:x + 32].tobytes() != b[y, x:x + 32].tobytes():
+        return False
     return bool((a[::16, ::16] == b[::16, ::16]).all()) and bool(np.array_equal(a, b))
 
 
@@ -608,7 +613,7 @@ class LiveMatting:
                  n_warmup: int = 10, r_dilate: int = 10, r_erode: int = 10, background: Sequence[int] = GREEN,
                  preview_height: Optional[int] = None, record: Optional[str] = None, codec: str = "auto",
                  quality: int = 16, video_io: str = "auto", convert_missing: bool = True, overlap: bool = True,
-                 backend=None, keep_busy: bool = True, int8=None):
+                 backend=None, keep_busy: bool = True, int8=None, async_preview: bool = True):
         from matanyone_e_trt.run import Composer, ensure_model, open_writers
         from matanyone_e_trt.trt_runtime import TrtBackend
         self.source = source
@@ -667,6 +672,10 @@ class LiveMatting:
         self._device_index = self.device.index if self.device.index is not None else torch.cuda.current_device()
         self._entry_thread = None
         self._ready = torch.cuda.Event()
+        self._download = None
+        if async_preview and self._preview is not None and self._record is None:
+            self._download = torch.cuda.Stream(device=self.device)
+            self._composed = torch.cuda.Event()
         self._restart = threading.Event()
         self._stop = threading.Event()
         self._started = False
@@ -724,8 +733,18 @@ class LiveMatting:
             pixels, out = self._preview
             slot, array = out.buffer()  # one that nobody reads and none waits in: no copy is needed later
             plugin.show(image[0], alpha, pixels, self._background)
-            out.tensor(slot).copy_(pixels, non_blocking=True)
             outputs["preview"], outputs["preview_slot"] = array, slot
+            if self._download is not None:
+                # Only the transfer reads pixels. The main stream can encode the mask
+                # while DMA runs. run() waits for _ready before reusing either buffer.
+                self._composed.record()
+                self._download.wait_event(self._composed)
+                with torch.cuda.stream(self._download):
+                    out.tensor(slot).copy_(pixels, non_blocking=True)
+                    self._ready.record()
+                self._outputs = outputs
+                return
+            out.tensor(slot).copy_(pixels, non_blocking=True)
         if self._record is not None and alpha is not None:
             outputs["record"] = self._record[0](image, alpha)
         self._outputs = outputs
@@ -830,14 +849,16 @@ class LiveMatting:
             if keep is not None:
                 keep.end()
             pipeline.sync()
+            if self._download is not None:
+                self._download.synchronize()
         seconds = time.perf_counter() - t_begin
         # Steady state: once the memory bank is full and the engines' launch sequences are recorded.
         skip = min(25, len(latency) // 2)
 
         def summary(values):
             values = np.array(values[skip:]) if values[skip:] else np.array([0.0])
-            return {"median": float(np.median(values)), "mean": float(values.mean()), "p90": float(np.percentile(values, 90)),
-                    "max": float(values.max())}
+            p90, p95, p99 = np.percentile(values, (90, 95, 99))
+            return {"median": float(np.median(values)), "mean": float(values.mean()), "p90": float(p90), "p95": float(p95), "p99": float(p99), "max": float(values.max())}
 
         steady = indices[skip:]
         span = steady[-1] - steady[0] if len(steady) > 1 else 0  # frames the source delivered meanwhile
@@ -1054,6 +1075,8 @@ def main() -> None:
     parser.add_argument("-e", "--erode-kernel", type=int, default=10, help="erosion of the starting mask (default 10)")
     parser.add_argument("-d", "--dilate-kernel", type=int, default=10, help="dilation of the starting mask (default 10)")
     parser.add_argument("--show", action="store_true", help="show the subject on a green screen in a window")
+    parser.add_argument("--sync-preview", action="store_true",
+                        help="download previews on the inference stream (always used when recording)")
     parser.add_argument("--preview-height", type=int, default=540, help="height of that window's image (default 540)")
     parser.add_argument("--record", default=None, help="folder to write live_pha.mp4 and live_fgr.mp4 to")
     parser.add_argument("--codec", default="auto", help="auto, h264_nvenc, libx264, hevc_nvenc, ... (default auto)")
@@ -1107,7 +1130,8 @@ def main() -> None:
     stats = run(source, args.model, args.mask, args.show, args.preview_height, args.record, args.max_frames,
                 args.max_seconds, n_warmup=args.warmup, r_dilate=args.dilate_kernel, r_erode=args.erode_kernel,
                 codec=args.codec, video_io=args.video_io, convert_missing=not args.no_convert,
-                keep_busy=not args.no_keep_busy, overlap=not args.no_overlap, int8=precision_choice(args))
+                async_preview=not args.sync_preview, keep_busy=not args.no_keep_busy,
+                overlap=not args.no_overlap, int8=precision_choice(args))
     lat, proc = stats["latency_ms"], stats["process_ms"]
     skipped = 1.0 - stats["matted_fraction"]  # once running
     where = "" if not stats["dropped"] else (
