@@ -83,8 +83,8 @@ def main():
     p.add_argument("--model", required=True, help="Converted model directory, e.g. work/1920x1080 or work/3840x2160")
     p.add_argument("--halo", type=int, default=2, help="16px-tile safety halo radius (2 = 5x5 = 80x80 px hair-safe)")
     p.add_argument("--opt-level", type=int, default=3)
-    p.add_argument("--tiling", type=int, default=None, choices=[0, 1, 2, 3],
-                   help="tiling level (default: auto = 0 for >1080p, 3 otherwise)")
+    p.add_argument("--tiling", type=int, default=0, choices=[0, 1, 2, 3],
+                   help="tiling level (default: 0 to prevent Blackwell l2tc empty-alpha collapse)")
     p.add_argument("--workspace-gb", type=float, default=4.0)
     p.add_argument("--activate", action="store_true", help="Backup stock decode.engine and replace with sparse engine")
     args = p.parse_args()
@@ -93,7 +93,7 @@ def main():
     geo = load_geometry(mdir)
     onnx_path = rewrite_decode_onnx(mdir, halo=args.halo)
     out_eng = mdir / "engines/decode_sparse_up21.engine"
-    net_tiling = (0 if geo.H * geo.W > 1920 * 1088 else 3) if args.tiling is None else args.tiling
+    net_tiling = args.tiling
     info = build_engine(
         onnx_path, out_eng, geo,
         precision=network_precision("decode", geo),
