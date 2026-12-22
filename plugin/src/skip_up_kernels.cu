@@ -60,6 +60,58 @@ __global__ void kSkipUpPacked(__half const* skip, __half const* g, __half* out, 
         else
             ldFrame(reinterpret_cast<unsigned char const*>(skip), p.frame, 2 * k + (q >> 1), 2 * j + (q & 1), im[q], fmt);
     }
+#if defined(MAE_SKIP_UP_SHARE_TAPS)
+    // Two output pixels in a row use six different taps, not eight. Reuse each
+    // unpacked tap across the row pair, but keep each pixel's original FMA order.
+    // Retain the shared middle row; load the two outer rows near use so their
+    // packed vectors do not have to stay live across both output rows.
+#pragma unroll
+    for (int r = 0; r < 2; ++r)
+    {
+        float acc[2][8];
+#pragma unroll
+        for (int x = 0; x < 2; ++x)
+        {
+            int q = 2 * r + x;
+            if (CONV)
+            {
+                float const* weight = p.weight + c0 * 3;
+#pragma unroll
+                for (int i = 0; i < 8; ++i)
+                    acc[x][i] = p.bias[c0 + i] + weight[i * 3] * im[q][0] + weight[i * 3 + 1] * im[q][1]
+                        + weight[i * 3 + 2] * im[q][2];
+            }
+            else
+                unpack8(rawSkip[q], acc[x]);
+        }
+#pragma unroll
+        for (int dy = 0; dy < 2; ++dy)
+        {
+            int a = r + dy;
+#pragma unroll
+            for (int b = 0; b < 3; ++b)
+            {
+                float tap[8];
+                unpack8(a == 1 ? raw[3 + b] : ld16(g + static_cast<size_t>(rows[a] + cols[b]) * sg.pixel + c0), tap);
+#pragma unroll
+                for (int i = 0; i < 8; ++i)
+                {
+                    if (b < 2) acc[0][i] = fmaf(tapWeight(a, b), tap[i], acc[0][i]);
+                    if (b > 0) acc[1][i] = fmaf(tapWeight(a, b), tap[i], acc[1][i]);
+                }
+            }
+        }
+#pragma unroll
+        for (int x = 0; x < 2; ++x)
+        {
+#pragma unroll
+            for (int i = 0; i < 8; ++i)
+                acc[x][i] = c0 + i < p.c ? (p.linear ? acc[x][i] : fmaxf(acc[x][i], 0.0f)) : 0.0f;
+            size_t at = static_cast<size_t>(2 * k + r) * p.w + 2 * j + x;
+            st16(out + at * so.pixel + c0, pack8(acc[x]));
+        }
+    }
+#else
 #pragma unroll
     for (int q = 0; q < 4; ++q)
     {
@@ -93,6 +145,7 @@ __global__ void kSkipUpPacked(__half const* skip, __half const* g, __half* out, 
         size_t at = static_cast<size_t>(2 * k + (q >> 1)) * p.w + 2 * j + (q & 1);
         st16(out + at * so.pixel + c0, pack8(acc));
     }
+#endif
     if (POOL)
     {
         // The threads that left above did so in whole warps and whole windows: the map's width
